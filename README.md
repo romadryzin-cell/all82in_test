@@ -1,42 +1,61 @@
 # ALL 82 in — Telegram Mini App
 
-Starter project for a tournament-registration club app.
+Приложение клуба ALL 82 in: расписание покерных турниров, регистрация участников и административное управление.
 
-## What's included
-- React + Vite + TypeScript frontend
-- Express API + Prisma + PostgreSQL
-- Telegram Mini App `initData` validation on the server
-- JWT session after Telegram validation
-- Tournament list, registration and cancellation
-- Basic admin endpoints and role model
-- Docker deployment files
+## Состав проекта
 
-## Important
-This is a **starter for testing**, not a production-certified gambling/poker platform.
-Before using real users or personal data, arrange legal review, Russian 152-FZ compliance,
-Russian data-localization review, security testing, backups and monitoring.
-Do not use real personal data on free foreign hosting.
+- React 18 + TypeScript + Vite — интерфейс Mini App.
+- Express + Prisma 6 + PostgreSQL 16 — API и база данных.
+- Проверка подписи Telegram `initData` на сервере (HMAC-SHA-256).
+- JWT для пользовательской сессии.
+- Отдельная административная сессия (8 часов) с bcrypt-хешированием пароля и возможностью отзыва.
+- Роли `USER`, `STAFF`, `ADMIN`, `OWNER`.
+- Турниры, регистрация/отмена, ручная регистрация, управление участниками.
 
-## Deploy with Render (test only)
-1. Push the contents of this folder to a private GitHub repository.
-2. Create a Render Web Service from that repository and select **Docker**.
-3. Create a PostgreSQL database (or use a compatible PostgreSQL provider).
-4. Set these environment variables on the web service:
-   - `DATABASE_URL` — PostgreSQL connection string
-   - `JWT_SECRET` — random secret, at least 32 characters
-   - `BOT_TOKEN` — token from BotFather (keep private)
-   - `BOT_USERNAME` — `all82in_bot`
-   - `OWNER_TELEGRAM_IDS` — comma-separated numeric Telegram user IDs
-   - `APP_URL` — public HTTPS URL of the deployed app
-   - `CORS_ORIGIN` — same public HTTPS URL
-   - `PORT` — `3000`
-5. Deploy. The container applies the Prisma schema and starts the API.
-6. In BotFather, configure the Mini App URL to the public HTTPS URL.
+## Локальный запуск через Docker
 
-Never commit `.env` or paste `BOT_TOKEN` into GitHub/chat.
+1. Скопируйте `.env.example` в `.env`.
+2. Задайте уникальные значения `POSTGRES_PASSWORD`, `JWT_SECRET`, `BOT_TOKEN`, `OWNER_BOOTSTRAP_SECRET`.
+   - `JWT_SECRET` — случайная строка не короче 32 символов.
+   - `OWNER_BOOTSTRAP_SECRET` — длинный одноразовый секрет для назначения первого владельца.
+3. Укажите публичный URL в `APP_URL` и `CORS_ORIGIN`.
+4. Запустите `docker compose up --build`.
+5. Откройте Mini App через Telegram-бота. Авторизация Telegram работает только при открытии внутри Telegram.
 
-## Local Docker test
-Copy `.env.example` to `.env`, fill in values, then:
-`docker compose up --build`
+## Первичная настройка владельца клуба
 
-The app is served by the API on port 3000.
+1. Откройте Mini App через Telegram под аккаунтом будущего владельца.
+2. Нажмите 10 раз на знак `82` в шапке приложения — откроется скрытая форма доступа.
+3. Раскройте «Первичная настройка владельца».
+4. Введите `OWNER_BOOTSTRAP_SECRET`, придумайте логин (4–32 символа) и пароль (12–128 символов).
+5. После успешного назначения удалите `OWNER_BOOTSTRAP_SECRET` из переменных окружения и перезапустите сервис.
+6. Войдите в административную панель по созданным логину и паролю.
+
+Первичная настройка доступна только пока в базе нет учётных данных владельца. Если в существующей базе уже есть владелец, вошедший под этим Telegram-аккаунтом владелец может один раз создать свои административные логин и пароль. Другой пользователь не сможет перехватить существующее владение. После создания учётных данных повторный bootstrap закрывается.
+
+## Управление доступом
+
+- Обычные участники входят через Telegram.
+- Для доступа к админке требуется Telegram-сессия, назначенная роль `STAFF`, `ADMIN` или `OWNER` и отдельный логин/пароль.
+- Владелец назначает роль `ADMIN` или `STAFF`, затем через кнопку «Доступ» задаёт персональный логин и пароль.
+- Передача `OWNER` доступна только владельцу и только пользователю с уже настроенными административными учётными данными.
+- Передача выполняется транзакционно. После передачи административные сессии прежнего владельца отзываются; его роль становится `ADMIN`.
+- Изменение пароля также отзывает прежние административные сессии.
+- Все административные API проверяют роль и отдельную административную сессию на сервере.
+
+## Переменные окружения
+
+См. `.env.example`. В production обязательны `DATABASE_URL`, `JWT_SECRET` (не менее 32 символов), `BOT_TOKEN` и `CORS_ORIGIN`. Никогда не публикуйте `.env` или токен Telegram-бота.
+
+Для существующей базы данных схема обновляется командой `npx prisma db push` (Dockerfile выполняет её при старте). Перед обновлением production-базы обязательно сделайте резервную копию.
+
+## Важные ограничения перед production
+
+Этот проект не является сертифицированной или проверенной на проникновение системой. Перед реальным запуском необходимо провести интеграционные и нагрузочные тесты, проверить восстановление резервной копии, настроить мониторинг и выполнить юридическую проверку требований к персональным данным и месту их хранения. Не используйте реальные данные участников до завершения этих проверок.
+
+
+## Общий вход в административную панель
+
+После первичной настройки владельца логин и пароль административной панели являются общими для клуба. Любой пользователь, открывший Mini App через Telegram под своим аккаунтом, может ввести эти учётные данные. Сервер не сравнивает Telegram ID пользователя с Telegram ID владельца при входе в админку. Telegram-авторизация по-прежнему используется для обычного профиля игрока и регистрации на турниры; административный доступ отдельно подтверждается общим логином и паролем.
+
+Пароль не следует записывать в исходный код или хранить открытым текстом. В базе хранится bcrypt-хеш, а административные сессии имеют ограниченный срок действия и могут быть отозваны. Передавайте общий пароль только доверенным сотрудникам; все, кто его знает, получают одинаковый уровень административных полномочий, соответствующий общей учётной записи.
