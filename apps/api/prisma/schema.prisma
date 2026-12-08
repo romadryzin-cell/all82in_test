@@ -26,6 +26,7 @@ model User {
   telegramId     String             @unique
   firstName      String?
   username       String?
+  phone          String?
   role           Role               @default(USER)
   createdAt      DateTime           @default(now())
   registrations Registration[]
@@ -71,6 +72,7 @@ model Registration {
   id           String     @id @default(cuid())
   userId       String
   tournamentId String
+  phone        String?
   createdAt    DateTime   @default(now())
   user         User       @relation(fields: [userId], references: [id])
   tournament   Tournament @relation(fields: [tournamentId], references: [id])

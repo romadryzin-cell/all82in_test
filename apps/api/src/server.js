@@ -96,7 +96,20 @@ function owner(req, res, next) {
   if (req.session.role !== Role.OWNER || !req.session.adminSessionId) return res.status(403).json({ error: "Only the authenticated club owner can do this" });
   next();
 }
-const safeUser = u => ({ id: u.id, telegramId: String(u.telegramId || "").startsWith("system-owner-") ? null : u.telegramId, firstName: u.firstName, username: u.username, role: u.role });
+const safeUser = u => ({ id: u.id, telegramId: String(u.telegramId || "").startsWith("system-owner-") ? null : u.telegramId, firstName: u.firstName, username: u.username, phone: u.phone || null, role: u.role });
+// Normalize international phone numbers. Russian national numbers beginning with 8
+// are converted to +7; all other numbers must include their country code.
+function normalizePhone(value) {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (!raw || !/^\+?[0-9\s().-]+$/.test(raw)) return null;
+  const digits = raw.replace(/\D/g, "");
+  let normalized = raw.startsWith("+") ? `+${digits}` : null;
+  if (!raw.startsWith("+") && digits.length === 11 && digits.startsWith("8")) normalized = `+7${digits.slice(1)}`;
+  if (!raw.startsWith("+") && digits.length === 11 && digits.startsWith("7")) normalized = `+${digits}`;
+  if (!normalized || !/^\+[1-9]\d{7,14}$/.test(normalized)) return null;
+  return normalized;
+}
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 // Finish tournaments automatically once their configured end time has passed.
@@ -214,6 +227,8 @@ app.get("/api/my/registrations", auth, asyncRoute(async (req, res) => {
   res.json(rows);
 }));
 app.post("/api/tournaments/:id/register", auth, asyncRoute(async (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  if (!phone) return res.status(400).json({ error: "Укажите корректный номер телефона с кодом страны, например +7 999 123-45-67." });
   await finishExpiredTournaments();
   try {
     const result = await prisma.$transaction(async tx => {
@@ -223,7 +238,8 @@ app.post("/api/tournaments/:id/register", auth, asyncRoute(async (req, res) => {
       if (existing) throw new Error("ALREADY_REGISTERED");
       const count = await tx.registration.count({ where: { tournamentId: t.id } });
       if (count >= t.capacity) throw new Error("FULL");
-      return tx.registration.create({ data: { userId: req.session.sub, tournamentId: t.id } });
+      await tx.user.update({ where: { id: req.session.sub }, data: { phone } });
+      return tx.registration.create({ data: { userId: req.session.sub, tournamentId: t.id, phone } });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     res.status(201).json(result);
   } catch (e) {
@@ -332,7 +348,9 @@ app.post("/api/admin/transfer-owner", auth, owner, asyncRoute(async (req, res) =
 }));
 app.post("/api/admin/registrations", auth, admin, asyncRoute(async (req, res) => {
   const { tournamentId, telegramId } = req.body || {};
+  const phone = normalizePhone(req.body?.phone);
   if (!tournamentId || !/^\d+$/.test(String(telegramId || ""))) return res.status(400).json({ error: "Tournament and numeric Telegram ID are required" });
+  if (!phone) return res.status(400).json({ error: "Для ручной регистрации укажите корректный номер телефона с кодом страны." });
   await finishExpiredTournaments();
   const tournament = await prisma.tournament.findUnique({ where: { id: tournamentId } });
   if (!tournament || tournament.status !== TournamentStatus.OPEN || tournament.startsAt <= new Date() || (tournament.endsAt && tournament.endsAt <= new Date())) return res.status(400).json({ error: "Tournament registration is closed" });
@@ -342,7 +360,8 @@ app.post("/api/admin/registrations", auth, admin, asyncRoute(async (req, res) =>
     const result = await prisma.$transaction(async tx => {
       const count = await tx.registration.count({ where: { tournamentId } });
       if (count >= tournament.capacity) throw new Error("FULL");
-      return tx.registration.create({ data: { userId: user.id, tournamentId } });
+      await tx.user.update({ where: { id: user.id }, data: { phone } });
+      return tx.registration.create({ data: { userId: user.id, tournamentId, phone } });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     res.status(201).json(result);
   } catch (e) {
