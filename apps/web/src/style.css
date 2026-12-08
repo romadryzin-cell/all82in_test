@@ -1,0 +1,17 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,500;0,600;1,500;1,600&display=swap');
+:root{font-family:'DM Sans',sans-serif;color:#302b25;background:#f7f3eb;font-synthesis:none}
+*{box-sizing:border-box}body{margin:0;min-width:320px;background:radial-gradient(circle at 80% 10%,#eee5d6 0,transparent 30%),#f7f3eb}
+.shell{max-width:760px;margin:auto;padding:28px 22px 40px}
+header{display:flex;align-items:center;gap:13px;border-bottom:1px solid #ded5c7;padding:8px 0 22px}
+.brandmark{width:42px;height:42px;border:1px solid #b99a66;border-radius:50%;display:grid;place-items:center;color:#9c7943;font-family:'Playfair Display';font-size:20px}
+.brand{font-size:16px;letter-spacing:.18em;font-weight:700}.sub,.eyebrow{font-size:9px;letter-spacing:.22em;color:#9b8058}.status{margin-left:auto;border:1px solid #d5c6ae;border-radius:20px;padding:7px 12px;font-size:9px;letter-spacing:.15em;color:#967747}
+.hero{padding:58px 0 38px}.hero h1{font:500 clamp(42px,8vw,68px)/1.04 'Playfair Display',serif;margin:16px 0}.hero h1 em{color:#a78652}.intro{color:#81786c;max-width:420px;line-height:1.7;font-size:14px}
+nav{display:flex;gap:10px;border-bottom:1px solid #ded5c7}nav button{background:none;border:0;padding:14px 4px;color:#8d8376;font:inherit;cursor:pointer;margin-right:18px}nav button.active{color:#392f22;border-bottom:2px solid #b28e55}
+.cards{display:grid;gap:14px;padding-top:20px}.tournament,.empty,.notice{background:#fffdf9;border:1px solid #e8dfd1;border-radius:16px;padding:22px;box-shadow:0 8px 28px #6b57300b}
+.line,.meta{display:flex;justify-content:space-between;align-items:center;gap:10px}.pill{font-size:10px;color:#8b7047;background:#f4eee3;padding:6px 9px;border-radius:20px}
+h2{font:500 27px 'Playfair Display',serif;margin:18px 0 7px}.tournament p{color:#83796d;font-size:13px;line-height:1.6}.meta{border-top:1px solid #eee7dc;padding-top:14px;margin-top:18px;color:#766c60;font-size:12px}
+button.primary,button.secondary{margin-top:18px;border-radius:8px;padding:12px 16px;font:500 12px 'DM Sans';cursor:pointer}
+.primary{border:1px solid #a88753;background:#a88753;color:white}.primary:disabled{opacity:.45;cursor:not-allowed}.secondary{border:1px solid #c9b99f;background:transparent;color:#705b3d}
+.notice{margin-top:18px;color:#806b4d;font-size:13px}.empty{color:#887d70;text-align:center;padding:35px 20px}
+footer{padding-top:45px;text-align:center;color:#9a8f81;font-size:11px;letter-spacing:.1em}footer span{color:#b18e56}
+@media(max-width:480px){.shell{padding:18px 15px 32px}.hero{padding:42px 0 28px}.tournament{padding:18px}.meta{align-items:flex-start;flex-direction:column}}

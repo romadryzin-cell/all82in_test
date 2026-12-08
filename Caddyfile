@@ -1,0 +1,3 @@
+app.all82in.com {
+    reverse_proxy app:3000
+}

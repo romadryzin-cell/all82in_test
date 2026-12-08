@@ -1,0 +1,54 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  STAFF
+  USER
+}
+
+enum TournamentStatus {
+  OPEN
+  CLOSED
+  CANCELLED
+  FINISHED
+}
+
+model User {
+  id          String         @id @default(cuid())
+  telegramId  String         @unique
+  firstName   String?
+  username    String?
+  role        Role           @default(USER)
+  createdAt   DateTime       @default(now())
+  registrations Registration[]
+}
+
+model Tournament {
+  id          String         @id @default(cuid())
+  title       String
+  description String?
+  startsAt    DateTime
+  capacity    Int
+  status      TournamentStatus @default(OPEN)
+  createdAt   DateTime       @default(now())
+  registrations Registration[]
+}
+
+model Registration {
+  id           String     @id @default(cuid())
+  userId       String
+  tournamentId String
+  createdAt    DateTime   @default(now())
+  user         User       @relation(fields: [userId], references: [id])
+  tournament   Tournament @relation(fields: [tournamentId], references: [id])
+  @@unique([userId, tournamentId])
+  @@index([tournamentId])
+}
