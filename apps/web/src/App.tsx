@@ -1,14 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
 
 type User = { id: string; telegramId?: string | null; firstName?: string; username?: string; role: string; adminCredential?: { username: string; enabled: boolean } | null };
-type Tournament = { id: string; title: string; description?: string; startsAt: string; capacity: number; registered: number; available: number; status: string };
+type Tournament = { id: string; title: string; description?: string; startsAt: string; endsAt?: string | null; capacity: number; registered: number; available: number; status: string };
 type Registration = { id: string; tournamentId: string; user?: User; tournament: Tournament; createdAt: string };
 declare global { interface Window { Telegram?: { WebApp?: { initData?: string; ready: () => void; expand: () => void } } } }
 const API = "";
 const roles = ["ADMIN", "STAFF", "USER"] as const;
 const date = (s:string) => new Date(s).toLocaleString("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Moscow"});
+const toMoscowInput = (s?:string|null) => s ? new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date(s)).replace(" ","T") : "";
+const fromMoscowInput = (s:string) => new Date(`${s}:00+03:00`).toISOString();
+const statusLabel = (status:string) => status === "OPEN" ? "Регистрация открыта" : status === "CLOSED" ? "Регистрация закрыта" : status === "CANCELLED" ? "Отменён" : "Завершён";
+const countdownParts = (startsAt:string, now:number) => {
+  const diff = Math.max(0, new Date(startsAt).getTime() - now);
+  const total = Math.floor(diff / 1000);
+  return { days: Math.floor(total / 86400), hours: Math.floor((total % 86400) / 3600), minutes: Math.floor((total % 3600) / 60), seconds: total % 60, started: diff === 0 };
+};
+const pad2 = (n:number) => String(n).padStart(2, "0");
 export default function App() {
   const [tournaments,setTournaments] = useState<Tournament[]>([]);
+  const [clockNow,setClockNow] = useState(Date.now());
   const [token,setToken] = useState(sessionStorage.getItem("all82in_token") || "");
   const [adminToken,setAdminToken] = useState(sessionStorage.getItem("all82in_admin_token") || "");
   const [secretPanel,setSecretPanel] = useState(false);
@@ -22,11 +32,15 @@ export default function App() {
   const [tab,setTab] = useState("tournaments");
   const [mine,setMine] = useState<Registration[]>([]);
   const [adminRows,setAdminRows] = useState<Registration[]>([]);
+  const [adminTournaments,setAdminTournaments] = useState<Tournament[]>([]);
+  const [archivedTournaments,setArchivedTournaments] = useState<Tournament[]>([]);
+  const [expandedArchiveId,setExpandedArchiveId] = useState("");
   const [users,setUsers] = useState<User[]>([]);
   const [busy,setBusy] = useState(false);
   const [title,setTitle] = useState("");
   const [description,setDescription] = useState("");
   const [startsAt,setStartsAt] = useState("");
+  const [endsAt,setEndsAt] = useState("");
   const [capacity,setCapacity] = useState("30");
   const [editing,setEditing] = useState("");
   const [editStatus,setEditStatus] = useState("OPEN");
@@ -68,7 +82,11 @@ export default function App() {
     return d;
   }
   async function loadMine() { try { setMine(await request("/api/my/registrations")); } catch(e:any) { setMessage(e.message); } }
-  async function loadAdmin() { try { const [r,u]=await Promise.all([request("/api/admin/registrations"),request("/api/admin/users")]); setAdminRows(r); setUsers(u); } catch(e:any) { setMessage(e.message); } }
+  async function loadAdmin() { try { const [r,u,t,a]=await Promise.all([request("/api/admin/registrations"),request("/api/admin/users"),request("/api/admin/tournaments"),request("/api/admin/tournaments/archive")]); setAdminRows(r); setUsers(u); setAdminTournaments(t); setArchivedTournaments(a); } catch(e:any) { setMessage(e.message); } }
+  useEffect(() => {
+    const clock = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(clock);
+  }, []);
   useEffect(() => {
     window.Telegram?.WebApp?.ready(); window.Telegram?.WebApp?.expand();
     loadTournaments();
@@ -79,20 +97,42 @@ export default function App() {
   const isAdmin = !!adminToken && !!adminUser && ["OWNER","ADMIN","STAFF"].includes(adminUser.role);
   const isOwner = adminUser?.role === "OWNER";
   useEffect(() => { if (isAdmin) loadAdmin(); }, [isAdmin]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      loadTournaments();
+      if (isAdmin) loadAdmin();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [isAdmin]);
   const openCount = useMemo(()=>tournaments.filter(t=>t.status==="OPEN").length,[tournaments]);
   async function register(id:string) { setBusy(true); try { await request(`/api/tournaments/${id}/register`,"POST"); setMessage("Вы зарегистрированы!"); await loadTournaments(); if(tab==="mine") await loadMine(); } catch(e:any) { setMessage(e.message); } finally { setBusy(false); } }
   async function cancel(id:string) { setBusy(true); try { await request(`/api/tournaments/${id}/register`,"DELETE"); setMessage("Регистрация отменена"); await loadTournaments(); await loadMine(); } catch(e:any) { setMessage(e.message); } finally { setBusy(false); } }
-  function resetForm(){setTitle("");setDescription("");setStartsAt("");setCapacity("30");setEditing("");setEditStatus("OPEN");}
+  function resetForm(){setTitle("");setDescription("");setStartsAt("");setEndsAt("");setCapacity("30");setEditing("");setEditStatus("OPEN");}
   async function saveTournament(e:React.FormEvent) {
     e.preventDefault(); setBusy(true);
     try {
-      const body={title,description,startsAt:new Date(startsAt).toISOString(),capacity:Number(capacity)};
+      if (!startsAt || !endsAt) throw new Error("Укажите время начала и окончания турнира.");
+      const startIso = fromMoscowInput(startsAt);
+      const endIso = fromMoscowInput(endsAt);
+      if (new Date(endIso) <= new Date(startIso)) throw new Error("Время окончания должно быть позже времени начала.");
+      const body={title,description,startsAt:startIso,endsAt:endIso,capacity:Number(capacity)};
       if(editing) await request(`/api/admin/tournaments/${editing}`,"PATCH",{...body,status:editStatus});
       else await request("/api/admin/tournaments","POST",body);
       resetForm(); await loadTournaments(); await loadAdmin(); setMessage("Турнир сохранён.");
     } catch(e:any) { setMessage(e.message); } finally { setBusy(false); }
   }
-  function beginEdit(t:Tournament){setEditing(t.id);setTitle(t.title);setDescription(t.description||"");setStartsAt(new Date(t.startsAt).toISOString().slice(0,16));setCapacity(String(t.capacity));setEditStatus(t.status);setTab("admin");}
+  function beginEdit(t:Tournament){setEditing(t.id);setTitle(t.title);setDescription(t.description||"");setStartsAt(toMoscowInput(t.startsAt));setEndsAt(toMoscowInput(t.endsAt));setCapacity(String(t.capacity));setEditStatus(t.status);setTab("admin");}
+  async function deleteTournament(t:Tournament){
+    const confirmed = window.confirm(`Удалить турнир «${t.title}»? Вместе с ним будут безвозвратно удалены все регистрации участников. Это действие нельзя отменить.`);
+    if(!confirmed)return;
+    setBusy(true);
+    try {
+      await request(`/api/admin/tournaments/${t.id}`,"DELETE");
+      if(editing===t.id)resetForm();
+      await loadTournaments(); await loadAdmin();
+      setMessage(`Турнир «${t.title}» и его регистрации удалены.`);
+    } catch(e:any) { setMessage(e.message); } finally { setBusy(false); }
+  }
   async function setRole(id:string,role:string){try{await request(`/api/admin/users/${id}/role`,"PATCH",{role});await loadAdmin();setMessage("Роль обновлена.");}catch(e:any){setMessage(e.message);}}
   async function adminLogin(e:React.FormEvent){
     e.preventDefault();
@@ -131,7 +171,9 @@ export default function App() {
     {message && <div className="notice"><span>{message}</span><button onClick={()=>setMessage("")}>×</button></div>}
     {tab==="tournaments" && <section className="cards">{tournaments.length===0?<div className="empty">Пока нет опубликованных турниров. Следите за расписанием клуба.</div>:tournaments.map(t=><article className="tournament" key={t.id}>
       <div className="line"><span className="eyebrow">TOURNAMENT</span><span className="pill">{t.status==="OPEN"?"Регистрация открыта":t.status==="CANCELLED"?"Отменён":t.status==="FINISHED"?"Завершён":"Регистрация закрыта"}</span></div>
-      <h2>{t.title}</h2><p>{t.description||"Турнир клуба ALL 82 in"}</p><div className="meta"><span>{date(t.startsAt)}</span><span>{t.available} свободно / {t.capacity} мест</span></div>
+      <h2>{t.title}</h2><p>{t.description||"Турнир клуба ALL 82 in"}</p>
+      {new Date(t.startsAt).getTime() > clockNow ? (() => { const c = countdownParts(t.startsAt, clockNow); return <div className="countdown" aria-live="off"><span className="countdown-label">ДО НАЧАЛА ТУРНИРА</span><div className="countdown-values"><div><strong>{c.days}</strong><small>дней</small></div><b>:</b><div><strong>{pad2(c.hours)}</strong><small>часов</small></div><b>:</b><div><strong>{pad2(c.minutes)}</strong><small>минут</small></div><b>:</b><div><strong>{pad2(c.seconds)}</strong><small>секунд</small></div></div></div>; })() : <div className="countdown countdown-started"><span className="countdown-label">ТУРНИР УЖЕ НАЧАЛСЯ</span></div>}
+      <div className="meta"><span>Начало: {date(t.startsAt)}<br/>Окончание: {t.endsAt?date(t.endsAt):"не задано"}</span><span>{t.available} свободно / {t.capacity} мест</span></div>
       <button className="primary" disabled={busy||!token||t.status!=="OPEN"||t.available<=0} onClick={()=>register(t.id)}>{!token?"Войдите через Telegram":t.available<=0?"Свободных мест нет":t.status!=="OPEN"?"Регистрация закрыта":"Зарегистрироваться"}</button>
       {isAdmin&&<button className="secondary" onClick={()=>beginEdit(t)}>Изменить турнир</button>}
     </article>)}</section>}
@@ -140,8 +182,10 @@ export default function App() {
     {tab==="concierge" && <section className="cards"><article className="tournament"><span className="eyebrow">CLUB CONCIERGE</span><h2>Мы на связи</h2><p>По вопросам турниров, регистрации и посещения клуба обратитесь к администрации ALL 82 in.</p><p>Контакт клуба можно добавить в настройках проекта после предоставления официального Telegram-аккаунта или телефона.</p></article></section>}
     {tab==="admin" && isAdmin && <section className="cards">
       <article className="tournament"><div className="line"><span className="eyebrow">ADMINISTRATION</span><span className="pill">{adminUser?.role}</span></div><h2>{editing?"Редактирование турнира":"Новый турнир"}</h2>
-        <form onSubmit={saveTournament} className="adminForm"><label>Название<input required value={title} onChange={e=>setTitle(e.target.value)} placeholder="Например, вечерний турнир"/></label><label>Описание<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder="Формат и дополнительная информация"/></label><label>Дата и время (Москва)<input required type="datetime-local" value={startsAt} onChange={e=>setStartsAt(e.target.value)}/></label><label>Количество мест<input required min="1" type="number" value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>{editing&&<label>Статус<select value={editStatus} onChange={e=>setEditStatus(e.target.value)}><option value="OPEN">Регистрация открыта</option><option value="CLOSED">Закрыта</option><option value="CANCELLED">Отменён</option><option value="FINISHED">Завершён</option></select></label>}<div className="actions"><button className="primary" disabled={busy}>{editing?"Сохранить изменения":"Опубликовать турнир"}</button>{editing&&<button type="button" className="secondary" onClick={resetForm}>Отмена</button>}</div></form>
+        <form onSubmit={saveTournament} className="adminForm"><label>Название<input required value={title} onChange={e=>setTitle(e.target.value)} placeholder="Например, вечерний турнир"/></label><label>Описание<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder="Формат и дополнительная информация"/></label><label>Дата и время начала (Москва)<input required type="datetime-local" value={startsAt} onChange={e=>setStartsAt(e.target.value)}/></label><label>Дата и время окончания (Москва)<input required type="datetime-local" min={startsAt||undefined} value={endsAt} onChange={e=>setEndsAt(e.target.value)}/></label><label>Количество мест<input required min="1" type="number" value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>{editing&&<label>Статус<select value={editStatus} onChange={e=>setEditStatus(e.target.value)}><option value="OPEN">Регистрация открыта</option><option value="CLOSED">Закрыта</option><option value="CANCELLED">Отменён</option><option value="FINISHED">Завершён</option></select></label>}<div className="actions"><button className="primary" disabled={busy}>{editing?"Сохранить изменения":"Опубликовать турнир"}</button>{editing&&<button type="button" className="secondary" onClick={resetForm}>Отмена</button>}</div></form>
       </article>
+      <article className="tournament"><span className="eyebrow">TOURNAMENTS</span><h2>Текущие турниры</h2>{adminTournaments.length===0?<p>Нет активных или ожидающих турниров.</p>:adminTournaments.map(t=><div className="adminRow" key={t.id}><div><strong>{t.title}</strong><small>{statusLabel(t.status)}<br/>Начало: {date(t.startsAt)}<br/>Окончание: {t.endsAt?date(t.endsAt):"не задано — укажите при редактировании"}<br/>Участников: {t.registered} / {t.capacity}</small></div><div className="actions"><button className="secondary compact" onClick={()=>beginEdit(t)}>Изменить</button><button className="danger compact" disabled={busy} onClick={()=>deleteTournament(t)}>Удалить</button></div></div>)}</article>
+      <article className="tournament"><span className="eyebrow">ARCHIVE</span><h2>Архив турниров</h2>{archivedTournaments.length===0?<p>Завершённых турниров пока нет.</p>:archivedTournaments.map(t=><div className="archiveItem" key={t.id}><div className="adminRow"><div><strong>{t.title}</strong><small>Завершён · {t.endsAt?date(t.endsAt):date(t.startsAt)}<br/>Участников: {t.registered} / {t.capacity}</small></div><button className="secondary compact" onClick={()=>setExpandedArchiveId(expandedArchiveId===t.id?"":t.id)}>{expandedArchiveId===t.id?"Скрыть участников":"Участники"}</button></div>{expandedArchiveId===t.id&&<div className="archiveParticipants">{adminRows.filter(r=>r.tournamentId===t.id).length===0?<small>Регистраций не было.</small>:adminRows.filter(r=>r.tournamentId===t.id).map(r=><div className="adminRow" key={r.id}><div><strong>{r.user?.firstName||"Участник"}</strong><small>{r.user?.username?`@${r.user.username} · `:""}{r.user?.telegramId||""}</small></div></div>)}</div>}</div>)}</article>
       <article className="tournament"><span className="eyebrow">PARTICIPANTS</span><h2>Регистрации</h2>{adminRows.length===0?<p>Пока нет регистраций.</p>:adminRows.map(r=><div className="adminRow" key={r.id}><div><strong>{r.user?.firstName||"Участник"}</strong><small>{r.tournament.title} · {r.user?.telegramId}</small></div><button className="secondary compact" onClick={()=>removeRegistration(r.id)}>Снять</button></div>)}</article>
       <article className="tournament"><span className="eyebrow">MEMBERS</span><h2>Роли пользователей</h2>{!isOwner?<p>Изменять роли может только владелец клуба.</p>:users.map(u=><div className="adminRow" key={u.id}><div><strong>{u.firstName||"Участник"}</strong><small>{u.username?`@${u.username} · `:""}{u.telegramId}<br/>{u.adminCredential?.username?`Админ-логин: ${u.adminCredential.username}`:"Нет админ-доступа"}</small></div><div className="actions"><select value={u.role} disabled={u.role==="OWNER"} onChange={e=>setRole(u.id,e.target.value)}>{[u.role,...roles].filter((v,i,a)=>a.indexOf(v)===i).map(role=><option key={role}>{role}</option>)}</select>{u.role!=="USER"&&<button className="secondary compact" onClick={()=>configureCredentials(u.id)}>Доступ</button>}{u.role!=="OWNER"&&u.adminCredential?.enabled&&<button className="secondary compact" onClick={()=>transferOwner(u.id)}>Передать OWNER</button>}</div></div>)}</article>
       <article className="tournament"><span className="eyebrow">MANUAL REGISTRATION</span><h2>Добавить участника</h2><ManualAdd tournaments={tournaments} onAdd={addRegistration}/></article>

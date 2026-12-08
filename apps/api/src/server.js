@@ -99,6 +99,20 @@ function owner(req, res, next) {
 const safeUser = u => ({ id: u.id, telegramId: String(u.telegramId || "").startsWith("system-owner-") ? null : u.telegramId, firstName: u.firstName, username: u.username, role: u.role });
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+// Finish tournaments automatically once their configured end time has passed.
+// Legacy tournaments without endsAt stay active until an administrator sets an end time.
+async function finishExpiredTournaments() {
+  const result = await prisma.tournament.updateMany({
+    where: {
+      status: { in: [TournamentStatus.OPEN, TournamentStatus.CLOSED] },
+      endsAt: { lte: new Date() }
+    },
+    data: { status: TournamentStatus.FINISHED }
+  });
+  if (result.count) console.info(`[tournaments] automatically finished ${result.count} expired tournament(s)`);
+  return result.count;
+}
+
 app.get("/api/health", asyncRoute(async (_req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -191,6 +205,7 @@ app.post("/api/admin/logout", auth, asyncRoute(async (req, res) => {
 }));
 
 app.get("/api/tournaments", asyncRoute(async (_req, res) => {
+  await finishExpiredTournaments();
   const rows = await prisma.tournament.findMany({ where: { status: { in: [TournamentStatus.OPEN, TournamentStatus.CLOSED] } }, orderBy: { startsAt: "asc" }, include: { _count: { select: { registrations: true } } } });
   res.json(rows.map(t => ({ ...t, registered: t._count.registrations, available: Math.max(0, t.capacity - t._count.registrations) })));
 }));
@@ -199,10 +214,11 @@ app.get("/api/my/registrations", auth, asyncRoute(async (req, res) => {
   res.json(rows);
 }));
 app.post("/api/tournaments/:id/register", auth, asyncRoute(async (req, res) => {
+  await finishExpiredTournaments();
   try {
     const result = await prisma.$transaction(async tx => {
       const t = await tx.tournament.findUnique({ where: { id: req.params.id } });
-      if (!t || t.status !== TournamentStatus.OPEN || t.startsAt <= new Date()) throw new Error("REGISTRATION_CLOSED");
+      if (!t || t.status !== TournamentStatus.OPEN || t.startsAt <= new Date() || (t.endsAt && t.endsAt <= new Date())) throw new Error("REGISTRATION_CLOSED");
       const existing = await tx.registration.findUnique({ where: { userId_tournamentId: { userId: req.session.sub, tournamentId: t.id } } });
       if (existing) throw new Error("ALREADY_REGISTERED");
       const count = await tx.registration.count({ where: { tournamentId: t.id } });
@@ -225,22 +241,48 @@ app.delete("/api/tournaments/:id/register", auth, asyncRoute(async (req, res) =>
 }));
 
 app.post("/api/admin/tournaments", auth, admin, asyncRoute(async (req, res) => {
-  const { title, description, startsAt, capacity } = req.body || {};
-  const date = new Date(startsAt);
-  if (typeof title !== "string" || !title.trim() || title.length > 120 || !startsAt || Number.isNaN(date.getTime()) || !Number.isInteger(Number(capacity)) || Number(capacity) < 1 || Number(capacity) > 10000)
-    return res.status(400).json({ error: "Invalid tournament fields" });
-  const t = await prisma.tournament.create({ data: { title: title.trim(), description: typeof description === "string" ? description.slice(0, 2000) : null, startsAt: date, capacity: Number(capacity) } });
+  const { title, description, startsAt, endsAt, capacity } = req.body || {};
+  const startDate = new Date(startsAt);
+  const endDate = new Date(endsAt);
+  if (typeof title !== "string" || !title.trim() || title.length > 120 || !startsAt || Number.isNaN(startDate.getTime()) || !endsAt || Number.isNaN(endDate.getTime()) || endDate <= startDate || !Number.isInteger(Number(capacity)) || Number(capacity) < 1 || Number(capacity) > 10000)
+    return res.status(400).json({ error: "Укажите корректные название, время начала, время окончания (позже начала) и количество мест." });
+  const t = await prisma.tournament.create({ data: { title: title.trim(), description: typeof description === "string" ? description.slice(0, 2000) : null, startsAt: startDate, endsAt: endDate, capacity: Number(capacity) } });
   res.status(201).json(t);
+}));
+app.get("/api/admin/tournaments", auth, admin, asyncRoute(async (_req, res) => {
+  await finishExpiredTournaments();
+  const rows = await prisma.tournament.findMany({ where: { status: { not: TournamentStatus.FINISHED } }, orderBy: { startsAt: "asc" }, include: { _count: { select: { registrations: true } } } });
+  res.json(rows.map(t => ({ ...t, registered: t._count.registrations, available: Math.max(0, t.capacity - t._count.registrations) })));
+}));
+app.get("/api/admin/tournaments/archive", auth, admin, asyncRoute(async (_req, res) => {
+  await finishExpiredTournaments();
+  const rows = await prisma.tournament.findMany({ where: { status: TournamentStatus.FINISHED }, orderBy: [{ endsAt: "desc" }, { startsAt: "desc" }], include: { _count: { select: { registrations: true } } } });
+  res.json(rows.map(t => ({ ...t, registered: t._count.registrations, available: Math.max(0, t.capacity - t._count.registrations) })));
 }));
 app.patch("/api/admin/tournaments/:id", auth, admin, asyncRoute(async (req, res) => {
   const allowed = {};
   if (req.body?.title !== undefined) { if (typeof req.body.title !== "string" || !req.body.title.trim() || req.body.title.length > 120) return res.status(400).json({ error: "Invalid title" }); allowed.title = req.body.title.trim(); }
   if (req.body?.description !== undefined) allowed.description = typeof req.body.description === "string" ? req.body.description.slice(0, 2000) : null;
-  if (req.body?.startsAt !== undefined) { const d = new Date(req.body.startsAt); if (Number.isNaN(d.getTime())) return res.status(400).json({ error: "Invalid date" }); allowed.startsAt = d; }
+  if (req.body?.startsAt !== undefined) { const d = new Date(req.body.startsAt); if (Number.isNaN(d.getTime())) return res.status(400).json({ error: "Invalid start date" }); allowed.startsAt = d; }
+  if (req.body?.endsAt !== undefined) { const d = new Date(req.body.endsAt); if (Number.isNaN(d.getTime())) return res.status(400).json({ error: "Invalid end date" }); allowed.endsAt = d; }
   if (req.body?.capacity !== undefined) { const c = Number(req.body.capacity); if (!Number.isInteger(c) || c < 1 || c > 10000) return res.status(400).json({ error: "Invalid capacity" }); allowed.capacity = c; }
   if (req.body?.status !== undefined) { if (!Object.values(TournamentStatus).includes(req.body.status)) return res.status(400).json({ error: "Invalid status" }); allowed.status = req.body.status; }
   if (!Object.keys(allowed).length) return res.status(400).json({ error: "No changes supplied" });
+  const existing = await prisma.tournament.findUnique({ where: { id: req.params.id } });
+  if (!existing) return res.status(404).json({ error: "Tournament not found" });
+  const effectiveStart = allowed.startsAt || existing.startsAt;
+  const effectiveEnd = allowed.endsAt || existing.endsAt;
+  if (effectiveEnd && effectiveEnd <= effectiveStart) return res.status(400).json({ error: "Время окончания должно быть позже времени начала." });
   res.json(await prisma.tournament.update({ where: { id: req.params.id }, data: allowed }));
+}));
+app.delete("/api/admin/tournaments/:id", auth, admin, asyncRoute(async (req, res) => {
+  const existing = await prisma.tournament.findUnique({ where: { id: req.params.id } });
+  if (!existing) return res.status(404).json({ error: "Tournament not found" });
+  await prisma.$transaction(async tx => {
+    await tx.registration.deleteMany({ where: { tournamentId: req.params.id } });
+    await tx.tournament.delete({ where: { id: req.params.id } });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  res.json({ ok: true, deletedId: req.params.id, message: "Tournament and its registrations deleted" });
 }));
 app.get("/api/admin/registrations", auth, admin, asyncRoute(async (_req, res) => {
   res.json(await prisma.registration.findMany({ include: { user: true, tournament: true }, orderBy: { createdAt: "desc" } }));
@@ -291,8 +333,9 @@ app.post("/api/admin/transfer-owner", auth, owner, asyncRoute(async (req, res) =
 app.post("/api/admin/registrations", auth, admin, asyncRoute(async (req, res) => {
   const { tournamentId, telegramId } = req.body || {};
   if (!tournamentId || !/^\d+$/.test(String(telegramId || ""))) return res.status(400).json({ error: "Tournament and numeric Telegram ID are required" });
+  await finishExpiredTournaments();
   const tournament = await prisma.tournament.findUnique({ where: { id: tournamentId } });
-  if (!tournament || tournament.status !== TournamentStatus.OPEN || tournament.startsAt <= new Date()) return res.status(400).json({ error: "Tournament registration is closed" });
+  if (!tournament || tournament.status !== TournamentStatus.OPEN || tournament.startsAt <= new Date() || (tournament.endsAt && tournament.endsAt <= new Date())) return res.status(400).json({ error: "Tournament registration is closed" });
   const user = await prisma.user.findUnique({ where: { telegramId: String(telegramId) } });
   if (!user) return res.status(404).json({ error: "User must open the Mini App once before manual registration" });
   try {
@@ -323,4 +366,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDist = path.resolve(__dirname, "../../web/dist");
 app.use(express.static(webDist));
 app.get("*", (_req, res) => res.sendFile(path.join(webDist, "index.html")));
-app.listen(PORT, () => console.log(`ALL82in API listening on ${PORT}`));
+app.listen(PORT, () => {
+  console.log(`ALL82in API listening on ${PORT}`);
+  finishExpiredTournaments().catch(error => console.error("[tournaments] initial expiry check failed", error));
+  const expiryTimer = setInterval(() => {
+    finishExpiredTournaments().catch(error => console.error("[tournaments] expiry check failed", error));
+  }, 60_000);
+  expiryTimer.unref?.();
+});

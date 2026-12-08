@@ -59,10 +59,12 @@ model Tournament {
   title         String
   description   String?
   startsAt      DateTime
+  endsAt        DateTime?
   capacity      Int
   status        TournamentStatus @default(OPEN)
   createdAt     DateTime       @default(now())
   registrations Registration[]
+  @@index([status, endsAt])
 }
 
 model Registration {
