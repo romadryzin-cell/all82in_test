@@ -21,3 +21,9 @@ nav{overflow-x:auto;white-space:nowrap;scrollbar-width:none}nav button{flex:none
 .adminForm{display:grid;gap:13px;margin-top:18px}.adminForm label{display:grid;gap:6px;color:#7e705f;font-size:12px;letter-spacing:.03em}
 .adminForm input,.adminForm textarea,.adminForm select,.adminRow select{width:100%;border:1px solid #e1d7c8;border-radius:8px;padding:11px 12px;background:#fffdfa;color:#302b25;font:14px 'DM Sans',sans-serif;min-width:0}
 .adminForm textarea{min-height:84px;resize:vertical}.actions{display:flex;gap:10px;flex-wrap:wrap}.adminRow{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #eee7dc;padding:12px 0}.adminRow>div{display:grid;gap:4px;min-width:0}.adminRow strong{font-size:13px;font-weight:600}.adminRow small{font-size:11px;color:#887d70;overflow-wrap:anywhere}.adminRow select{width:auto;max-width:145px;padding:8px;font-size:12px}.compact{margin:0!important;padding:8px 10px!important;font-size:11px!important}.tournament .secondary{margin-right:8px}
+
+/* Private administration entry */
+.brandmark { cursor: pointer; user-select: none; }
+.adminLogout { display: flex; justify-content: flex-end; margin: 18px 0; }
+details { margin-top: 18px; border-top: 1px solid rgba(120,100,70,.18); padding-top: 14px; }
+details summary { cursor: pointer; font-weight: 600; }
