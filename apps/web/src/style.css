@@ -15,3 +15,9 @@ button.primary,button.secondary{margin-top:18px;border-radius:8px;padding:12px 1
 .notice{margin-top:18px;color:#806b4d;font-size:13px}.empty{color:#887d70;text-align:center;padding:35px 20px}
 footer{padding-top:45px;text-align:center;color:#9a8f81;font-size:11px;letter-spacing:.1em}footer span{color:#b18e56}
 @media(max-width:480px){.shell{padding:18px 15px 32px}.hero{padding:42px 0 28px}.tournament{padding:18px}.meta{align-items:flex-start;flex-direction:column}}
+
+.notice{display:flex;justify-content:space-between;align-items:center;gap:12px}.notice button{border:0;background:transparent;color:#8b7658;font-size:20px;cursor:pointer}
+nav{overflow-x:auto;white-space:nowrap;scrollbar-width:none}nav button{flex:none;font-size:13px}nav button small{color:#a88753;margin-left:3px}
+.adminForm{display:grid;gap:13px;margin-top:18px}.adminForm label{display:grid;gap:6px;color:#7e705f;font-size:12px;letter-spacing:.03em}
+.adminForm input,.adminForm textarea,.adminForm select,.adminRow select{width:100%;border:1px solid #e1d7c8;border-radius:8px;padding:11px 12px;background:#fffdfa;color:#302b25;font:14px 'DM Sans',sans-serif;min-width:0}
+.adminForm textarea{min-height:84px;resize:vertical}.actions{display:flex;gap:10px;flex-wrap:wrap}.adminRow{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #eee7dc;padding:12px 0}.adminRow>div{display:grid;gap:4px;min-width:0}.adminRow strong{font-size:13px;font-weight:600}.adminRow small{font-size:11px;color:#887d70;overflow-wrap:anywhere}.adminRow select{width:auto;max-width:145px;padding:8px;font-size:12px}.compact{margin:0!important;padding:8px 10px!important;font-size:11px!important}.tournament .secondary{margin-right:8px}

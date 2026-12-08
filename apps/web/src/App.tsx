@@ -1,33 +1,111 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+type User = { id: string; telegramId: string; firstName?: string; username?: string; role: string };
 type Tournament = { id: string; title: string; description?: string; startsAt: string; capacity: number; registered: number; available: number; status: string };
+type Registration = { id: string; tournamentId: string; user?: User; tournament: Tournament; createdAt: string };
 declare global { interface Window { Telegram?: { WebApp?: { initData?: string; ready: () => void; expand: () => void } } } }
 const API = "";
+const roles = ["OWNER", "ADMIN", "STAFF", "USER"];
+const date = (s:string) => new Date(s).toLocaleString("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Moscow"});
 export default function App() {
   const [tournaments,setTournaments] = useState<Tournament[]>([]);
-  const [token,setToken] = useState(localStorage.getItem("all82in_token") || "");
-  const [message,setMessage] = useState("Загружаем турниры…");
+  const [token,setToken] = useState(sessionStorage.getItem("all82in_token") || "");
+  const [user,setUser] = useState<User|null>(null);
+  const [message,setMessage] = useState("");
   const [tab,setTab] = useState("tournaments");
-  const [mine,setMine] = useState<any[]>([]);
+  const [mine,setMine] = useState<Registration[]>([]);
+  const [adminRows,setAdminRows] = useState<Registration[]>([]);
+  const [users,setUsers] = useState<User[]>([]);
+  const [busy,setBusy] = useState(false);
+  const [title,setTitle] = useState("");
+  const [description,setDescription] = useState("");
+  const [startsAt,setStartsAt] = useState("");
+  const [capacity,setCapacity] = useState("30");
+  const [editing,setEditing] = useState("");
+  const [editStatus,setEditStatus] = useState("OPEN");
+
+  async function loadTournaments() {
+    try { const r=await fetch(`${API}/api/tournaments`); if(!r.ok) throw new Error("Не удалось загрузить турниры"); setTournaments(await r.json()); }
+    catch(e:any) { setMessage(e.message); }
+  }
+  function clearSession() { sessionStorage.removeItem("all82in_token"); setToken(""); setUser(null); setMine([]); }
+  async function authWithTelegram() {
+    const initData = window.Telegram?.WebApp?.initData || "";
+    if (!initData) { setMessage("Откройте приложение через Telegram, чтобы войти и записаться на турнир."); return; }
+    try {
+      const r=await fetch(`${API}/api/auth/telegram`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})});
+      const d=await r.json();
+      if(!r.ok || !d.token) throw new Error(d.error || "Не удалось войти через Telegram");
+      sessionStorage.setItem("all82in_token",d.token); setToken(d.token); setUser(d.user); setMessage("");
+    } catch(e:any) { clearSession(); setMessage(e.message || "Ошибка авторизации Telegram"); }
+  }
+  async function request(url:string,method="GET",body?:any) {
+    if(!token) throw new Error("Откройте приложение через Telegram для авторизации.");
+    const r=await fetch(`${API}${url}`,{method,headers:{"Authorization":`Bearer ${token}`,"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
+    const d=await r.json().catch(()=>({}));
+    if(r.status===401) { clearSession(); throw new Error("Сессия истекла. Повторно откройте приложение в Telegram."); }
+    if(!r.ok) throw new Error(d.error || "Ошибка запроса");
+    return d;
+  }
+  async function loadMine() { try { setMine(await request("/api/my/registrations")); } catch(e:any) { setMessage(e.message); } }
+  async function loadAdmin() { try { const [r,u]=await Promise.all([request("/api/admin/registrations"),request("/api/admin/users")]); setAdminRows(r); setUsers(u); } catch(e:any) { setMessage(e.message); } }
   useEffect(() => {
     window.Telegram?.WebApp?.ready(); window.Telegram?.WebApp?.expand();
-    load();
-    const initData = window.Telegram?.WebApp?.initData;
-    if (initData && !token) fetch(`${API}/api/auth/telegram`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData})})
-      .then(r=>r.json()).then(d=>{ if(d.token){localStorage.setItem("all82in_token",d.token);setToken(d.token);setMessage("Вы вошли через Telegram");} else setMessage(d.error || "Не удалось войти"); }).catch(()=>setMessage("Ошибка соединения"));
+    loadTournaments();
+    if (window.Telegram?.WebApp?.initData) authWithTelegram();
+    else if (token) request("/api/me").then(d=>setUser(d.user)).catch(()=>clearSession());
   },[]);
-  async function load(){ try { const r=await fetch("/api/tournaments"); if(!r.ok) throw new Error(); setTournaments(await r.json()); setMessage(""); } catch { setMessage("Не удалось загрузить турниры. Проверьте подключение к серверу."); } }
-  async function request(url:string,method="GET") { const r=await fetch(url,{method,headers:{Authorization:`Bearer ${token}`}}); const d=await r.json(); if(!r.ok) throw new Error(d.error || "Ошибка"); return d; }
-  async function register(id:string){try{await request(`/api/tournaments/${id}/register`,"POST");setMessage("Вы зарегистрированы!");load();}catch(e:any){setMessage(e.message);}}
-  async function cancel(id:string){try{await request(`/api/tournaments/${id}/register`,"DELETE");setMessage("Регистрация отменена");load();myRegistrations();}catch(e:any){setMessage(e.message);}}
-  async function myRegistrations(){try{setMine(await request("/api/my/registrations"));}catch(e:any){setMessage(e.message);}}
-  const date = (s:string) => new Date(s).toLocaleString("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Moscow"});
+  const isAdmin = !!user && ["OWNER","ADMIN","STAFF"].includes(user.role);
+  const isOwner = user?.role === "OWNER";
+  const openCount = useMemo(()=>tournaments.filter(t=>t.status==="OPEN").length,[tournaments]);
+  async function register(id:string) { setBusy(true); try { await request(`/api/tournaments/${id}/register`,"POST"); setMessage("Вы зарегистрированы!"); await loadTournaments(); if(tab==="mine") await loadMine(); } catch(e:any) { setMessage(e.message); } finally { setBusy(false); } }
+  async function cancel(id:string) { setBusy(true); try { await request(`/api/tournaments/${id}/register`,"DELETE"); setMessage("Регистрация отменена"); await loadTournaments(); await loadMine(); } catch(e:any) { setMessage(e.message); } finally { setBusy(false); } }
+  function resetForm(){setTitle("");setDescription("");setStartsAt("");setCapacity("30");setEditing("");setEditStatus("OPEN");}
+  async function saveTournament(e:React.FormEvent) {
+    e.preventDefault(); setBusy(true);
+    try {
+      const body={title,description,startsAt:new Date(startsAt).toISOString(),capacity:Number(capacity)};
+      if(editing) await request(`/api/admin/tournaments/${editing}`,"PATCH",{...body,status:editStatus});
+      else await request("/api/admin/tournaments","POST",body);
+      resetForm(); await loadTournaments(); await loadAdmin(); setMessage("Турнир сохранён.");
+    } catch(e:any) { setMessage(e.message); } finally { setBusy(false); }
+  }
+  function beginEdit(t:Tournament){setEditing(t.id);setTitle(t.title);setDescription(t.description||"");setStartsAt(new Date(t.startsAt).toISOString().slice(0,16));setCapacity(String(t.capacity));setEditStatus(t.status);setTab("admin");}
+  async function setRole(id:string,role:string){try{await request(`/api/admin/users/${id}/role`,"PATCH",{role});await loadAdmin();setMessage("Роль обновлена.");}catch(e:any){setMessage(e.message);}}
+  async function removeRegistration(id:string){try{await request(`/api/admin/registrations/${id}`,"DELETE");await loadAdmin();await loadTournaments();}catch(e:any){setMessage(e.message);}}
+  async function addRegistration(tournamentId:string,telegramId:string){try{await request("/api/admin/registrations","POST",{tournamentId,telegramId});await loadAdmin();await loadTournaments();setMessage("Участник добавлен.");}catch(e:any){setMessage(e.message);}}
   return <main className="shell">
     <header><div className="brandmark">82</div><div><div className="brand">ALL 82 in</div><div className="sub">POKER CLUB · SIMFEROPOL</div></div><span className="status">CLUB</span></header>
-    <section className="hero"><p className="eyebrow">WELCOME TO THE TABLE</p><h1>Игра начинается<br/><em>с регистрации.</em></h1><p className="intro">Расписание турниров и регистрация участников клуба ALL 82 in.</p></section>
-    <nav><button className={tab==="tournaments"?"active":""} onClick={()=>setTab("tournaments")}>Турниры</button><button className={tab==="mine"?"active":""} onClick={()=>{setTab("mine");myRegistrations();}}>Мои регистрации</button></nav>
-    {message && <div className="notice">{message}</div>}
-    {tab==="tournaments" ? <section className="cards">{tournaments.length===0 ? <div className="empty">Пока нет опубликованных турниров.</div> : tournaments.map(t=><article className="tournament" key={t.id}><div className="line"><span className="eyebrow">TOURNAMENT</span><span className="pill">{t.status==="OPEN"?"Регистрация открыта":"Регистрация закрыта"}</span></div><h2>{t.title}</h2><p>{t.description || "Турнир клуба ALL 82 in"}</p><div className="meta"><span>{date(t.startsAt)}</span><span>{t.available} мест из {t.capacity}</span></div><button className="primary" disabled={!token || t.status!=="OPEN" || t.available<=0} onClick={()=>register(t.id)}>{!token?"Откройте приложение в Telegram":t.available<=0?"Мест нет":"Зарегистрироваться"}</button></article>)}</section> : <section className="cards">{mine.length===0?<div className="empty">У вас пока нет регистраций.</div>:mine.map(r=><article className="tournament" key={r.id}><h2>{r.tournament.title}</h2><p>{date(r.tournament.startsAt)}</p><button className="secondary" onClick={()=>cancel(r.tournamentId)}>Отменить регистрацию</button></article>)}</section>}
+    <section className="hero"><p className="eyebrow">WELCOME TO THE TABLE</p><h1>Игра начинается<br/><em>с регистрации.</em></h1><p className="intro">Расписание турниров, регистрация участников и сервис клуба ALL 82 in.</p></section>
+    <nav>
+      <button className={tab==="tournaments"?"active":""} onClick={()=>setTab("tournaments")}>Турниры <small>{openCount}</small></button>
+      <button className={tab==="mine"?"active":""} onClick={()=>{setTab("mine");loadMine();}}>Мои регистрации</button>
+      <button className={tab==="profile"?"active":""} onClick={()=>setTab("profile")}>Профиль</button>
+      <button className={tab==="concierge"?"active":""} onClick={()=>setTab("concierge")}>Консьерж</button>
+      {isAdmin && <button className={tab==="admin"?"active":""} onClick={()=>{setTab("admin");loadAdmin();}}>Управление</button>}
+    </nav>
+    {message && <div className="notice"><span>{message}</span><button onClick={()=>setMessage("")}>×</button></div>}
+    {tab==="tournaments" && <section className="cards">{tournaments.length===0?<div className="empty">Пока нет опубликованных турниров. Следите за расписанием клуба.</div>:tournaments.map(t=><article className="tournament" key={t.id}>
+      <div className="line"><span className="eyebrow">TOURNAMENT</span><span className="pill">{t.status==="OPEN"?"Регистрация открыта":t.status==="CANCELLED"?"Отменён":t.status==="FINISHED"?"Завершён":"Регистрация закрыта"}</span></div>
+      <h2>{t.title}</h2><p>{t.description||"Турнир клуба ALL 82 in"}</p><div className="meta"><span>{date(t.startsAt)}</span><span>{t.available} свободно / {t.capacity} мест</span></div>
+      <button className="primary" disabled={busy||!token||t.status!=="OPEN"||t.available<=0} onClick={()=>register(t.id)}>{!token?"Войдите через Telegram":t.available<=0?"Свободных мест нет":t.status!=="OPEN"?"Регистрация закрыта":"Зарегистрироваться"}</button>
+      {isAdmin&&<button className="secondary" onClick={()=>beginEdit(t)}>Изменить турнир</button>}
+    </article>)}</section>}
+    {tab==="mine" && <section className="cards">{!token?<div className="empty">Откройте Mini App через Telegram, чтобы увидеть свои регистрации.</div>:mine.length===0?<div className="empty">У вас пока нет регистраций.</div>:mine.map(r=><article className="tournament" key={r.id}><span className="eyebrow">ВАША РЕГИСТРАЦИЯ</span><h2>{r.tournament.title}</h2><p>{date(r.tournament.startsAt)}</p><button className="secondary" disabled={busy} onClick={()=>cancel(r.tournamentId)}>Отменить регистрацию</button></article>)}</section>}
+    {tab==="profile" && <section className="cards"><article className="tournament"><span className="eyebrow">MEMBER PROFILE</span><h2>{user?.firstName||"Участник ALL 82 in"}</h2><p>{user?.username?`@${user.username}`:"Профиль участника клуба"}</p><div className="meta"><span>Статус доступа</span><strong>{user?.role||"Не авторизован"}</strong></div>{!user&&<button className="primary" onClick={authWithTelegram}>Войти через Telegram</button>}</article></section>}
+    {tab==="concierge" && <section className="cards"><article className="tournament"><span className="eyebrow">CLUB CONCIERGE</span><h2>Мы на связи</h2><p>По вопросам турниров, регистрации и посещения клуба обратитесь к администрации ALL 82 in.</p><p>Контакт клуба можно добавить в настройках проекта после предоставления официального Telegram-аккаунта или телефона.</p></article></section>}
+    {tab==="admin" && isAdmin && <section className="cards">
+      <article className="tournament"><div className="line"><span className="eyebrow">ADMINISTRATION</span><span className="pill">{user?.role}</span></div><h2>{editing?"Редактирование турнира":"Новый турнир"}</h2>
+        <form onSubmit={saveTournament} className="adminForm"><label>Название<input required value={title} onChange={e=>setTitle(e.target.value)} placeholder="Например, вечерний турнир"/></label><label>Описание<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder="Формат и дополнительная информация"/></label><label>Дата и время (Москва)<input required type="datetime-local" value={startsAt} onChange={e=>setStartsAt(e.target.value)}/></label><label>Количество мест<input required min="1" type="number" value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>{editing&&<label>Статус<select value={editStatus} onChange={e=>setEditStatus(e.target.value)}><option value="OPEN">Регистрация открыта</option><option value="CLOSED">Закрыта</option><option value="CANCELLED">Отменён</option><option value="FINISHED">Завершён</option></select></label>}<div className="actions"><button className="primary" disabled={busy}>{editing?"Сохранить изменения":"Опубликовать турнир"}</button>{editing&&<button type="button" className="secondary" onClick={resetForm}>Отмена</button>}</div></form>
+      </article>
+      <article className="tournament"><span className="eyebrow">PARTICIPANTS</span><h2>Регистрации</h2>{adminRows.length===0?<p>Пока нет регистраций.</p>:adminRows.map(r=><div className="adminRow" key={r.id}><div><strong>{r.user?.firstName||"Участник"}</strong><small>{r.tournament.title} · {r.user?.telegramId}</small></div><button className="secondary compact" onClick={()=>removeRegistration(r.id)}>Снять</button></div>)}</article>
+      <article className="tournament"><span className="eyebrow">MEMBERS</span><h2>Роли пользователей</h2>{!isOwner?<p>Изменять роли может только владелец клуба.</p>:users.map(u=><div className="adminRow" key={u.id}><div><strong>{u.firstName||"Участник"}</strong><small>{u.username?`@${u.username} · `:""}{u.telegramId}</small></div><select value={u.role} onChange={e=>setRole(u.id,e.target.value)}>{roles.map(role=><option key={role}>{role}</option>)}</select></div>)}</article>
+      <article className="tournament"><span className="eyebrow">MANUAL REGISTRATION</span><h2>Добавить участника</h2><ManualAdd tournaments={tournaments} onAdd={addRegistration}/></article>
+    </section>}
     <footer>ALL 82 in <span>·</span> Симферополь</footer>
   </main>;
+}
+function ManualAdd({tournaments,onAdd}:{tournaments:Tournament[];onAdd:(t:string,id:string)=>void}) {
+ const [t,setT]=useState(""); const [id,setId]=useState("");
+ return <form className="adminForm" onSubmit={e=>{e.preventDefault();onAdd(t,id);}}><label>Турнир<select required value={t} onChange={e=>setT(e.target.value)}><option value="">Выберите турнир</option>{tournaments.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select></label><label>Telegram ID участника<input required value={id} onChange={e=>setId(e.target.value)} placeholder="Числовой Telegram ID"/></label><button className="primary">Добавить регистрацию</button></form>;
 }

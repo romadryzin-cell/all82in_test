@@ -33,10 +33,13 @@ function verifyTelegramInitData(initData) {
   try { return JSON.parse(params.get("user") || "null"); } catch { return null; }
 }
 
-function auth(req, res, next) {
+async function auth(req, res, next) {
   try {
     const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    req.session = jwt.verify(token, JWT_SECRET);
+    const session = jwt.verify(token, JWT_SECRET);
+    const current = await prisma.user.findUnique({ where: { id: session.sub } });
+    if (!current) return res.status(401).json({ error: "Unauthorized" });
+    req.session = { ...session, role: current.role, sub: current.id, telegramId: current.telegramId };
     next();
   } catch { res.status(401).json({ error: "Unauthorized" }); }
 }
@@ -116,6 +119,45 @@ app.get("/api/admin/registrations", auth, admin, async (_req,res) => {
   res.json(await prisma.registration.findMany({ include: { user: true, tournament: true }, orderBy: { createdAt: "desc" } }));
 });
 
+
+app.get("/api/admin/users", auth, admin, async (_req,res) => {
+  const rows = await prisma.user.findMany({ orderBy: { createdAt: "desc" } });
+  res.json(rows.map(safeUser));
+});
+app.patch("/api/admin/users/:id/role", auth, admin, async (req,res) => {
+  if (req.session.role !== Role.OWNER) return res.status(403).json({ error: "Only the club owner can change roles" });
+  const { role } = req.body || {};
+  if (!Object.values(Role).includes(role)) return res.status(400).json({ error: "Invalid role" });
+  if (req.params.id === req.session.sub && role !== Role.OWNER) return res.status(400).json({ error: "Owner cannot demote their own account here" });
+  const target = await prisma.user.findUnique({ where: { id: req.params.id } });
+  if (!target) return res.status(404).json({ error: "User not found" });
+  if (target.role === Role.OWNER && role !== Role.OWNER) return res.status(400).json({ error: "Transfer ownership through a separate process" });
+  const updated = await prisma.user.update({ where: { id: target.id }, data: { role } });
+  res.json({ user: safeUser(updated) });
+});
+app.post("/api/admin/registrations", auth, admin, async (req,res) => {
+  const { tournamentId, telegramId } = req.body || {};
+  if (!tournamentId || !/^\d+$/.test(String(telegramId || ""))) return res.status(400).json({ error: "Tournament and numeric Telegram ID are required" });
+  const tournament = await prisma.tournament.findUnique({ where: { id: tournamentId } });
+  if (!tournament || tournament.status !== TournamentStatus.OPEN || tournament.startsAt <= new Date()) return res.status(400).json({ error: "Tournament registration is closed" });
+  const user = await prisma.user.findUnique({ where: { telegramId: String(telegramId) } });
+  if (!user) return res.status(404).json({ error: "User must open the Mini App once before manual registration" });
+  try {
+    const result = await prisma.$transaction(async tx => {
+      const count = await tx.registration.count({ where: { tournamentId } });
+      if (count >= tournament.capacity) throw new Error("FULL");
+      return tx.registration.create({ data: { userId: user.id, tournamentId } });
+    }, { isolationLevel: "Serializable" });
+    res.status(201).json(result);
+  } catch (e) {
+    res.status(e.message === "FULL" ? 409 : 409).json({ error: e.message === "FULL" ? "No places left" : "Already registered or registration conflict" });
+  }
+});
+app.delete("/api/admin/registrations/:id", auth, admin, async (req,res) => {
+  const result = await prisma.registration.deleteMany({ where: { id: req.params.id } });
+  if (!result.count) return res.status(404).json({ error: "Registration not found" });
+  res.json({ ok: true });
+});
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDist = path.resolve(__dirname, "../../web/dist");
 app.use(express.static(webDist));
